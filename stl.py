@@ -17,6 +17,8 @@ def write_stl(path: Path, mesh: Mesh) -> MeshStats:
         vertices = [POINT.unpack(POINT.pack(*p)) for p in mesh.vertices]
     except OverflowError as exc:
         raise ValueError("dimensions exceed the STL float32 range") from exc
+    if len({p[2] for p in vertices}) != len({p[2] for p in mesh.vertices}):
+        raise ValueError("distinct thicknesses merge at STL float32 precision")
     stats = validate_mesh(Mesh(vertices, mesh.triangles))
 
     with path.open("wb") as stream:
