@@ -1,7 +1,7 @@
 """Indexed triangle mesh for a square lithophane with a flat back."""
 
 from dataclasses import dataclass
-from math import isfinite
+from math import fsum, hypot, isfinite
 
 Point = tuple[float, float, float]
 Triangle = tuple[int, int, int]
@@ -12,6 +12,12 @@ DEFAULT_WIDTH = 48.0
 class Mesh:
     vertices: list[Point]
     triangles: list[Triangle]
+
+
+@dataclass(frozen=True)
+class MeshStats:
+    edges: int
+    volume: float
 
 
 def build_mesh(heights: list[list[float]], width: float = DEFAULT_WIDTH) -> Mesh:
@@ -59,3 +65,65 @@ def build_mesh(heights: list[list[float]], width: float = DEFAULT_WIDTH) -> Mesh
         wall(left + n, left)
 
     return Mesh(vertices, triangles)
+
+
+def face_vector(a: Point, b: Point, c: Point) -> Point:
+    """Cross product of AB and AC. Its length is twice the triangle area."""
+    ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    return uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+
+
+def validate_mesh(mesh: Mesh) -> MeshStats:
+    """Require one closed, outward-oriented panel with no holes or handles."""
+    vertices, faces = mesh.vertices, mesh.triangles
+    if not faces or any(not isfinite(v) for point in vertices for v in point):
+        raise ValueError("expected a nonempty mesh with finite coordinates")
+    if len(set(vertices)) != len(vertices):
+        raise ValueError("duplicate vertex coordinates")
+
+    # Each directed edge belongs to one face and must have exactly one reverse.
+    owner: dict[tuple[int, int], int] = {}
+    volumes = []
+    for index, (a, b, c) in enumerate(faces):
+        if not all(0 <= i < len(vertices) for i in (a, b, c)):
+            raise ValueError(f"invalid vertex index in triangle {index}")
+        x, y, z = vertices[a]
+        nx, ny, nz = face_vector(vertices[a], vertices[b], vertices[c])
+        area_twice = hypot(nx, ny, nz)
+        if not isfinite(area_twice) or area_twice == 0:
+            raise ValueError(f"degenerate triangle {index}")
+        # Signed volume of the tetrahedron formed by this face and the origin.
+        volumes.append((x * nx + y * ny + z * nz) / 6)
+        for edge in ((a, b), (b, c), (c, a)):
+            if edge in owner:
+                raise ValueError(
+                    f"repeated directed edge {edge} (winding or non-manifold)"
+                )
+            owner[edge] = index
+
+    neighbors: list[list[int]] = [[] for _ in faces]
+    for (a, b), index in owner.items():
+        if (b, a) not in owner:
+            raise ValueError(f"open edge {(a, b)}")
+        neighbors[index].append(owner[b, a])
+
+    # Edge counts alone also accept two independent closed panels.
+    visited = set()
+    pending = [0]
+    while pending:
+        face = pending.pop()
+        if face not in visited:
+            visited.add(face)
+            pending.extend(neighbors[face])
+    if len(visited) != len(faces):
+        raise ValueError("disconnected mesh")
+    edges = len(owner) // 2
+    if len({a for a, _ in owner}) != len(vertices):
+        raise ValueError("unused vertices")
+    if len(vertices) - edges + len(faces) != 2:
+        raise ValueError("expected a panel with Euler characteristic 2")
+    volume = fsum(volumes)
+    if not isfinite(volume) or volume <= 0:
+        raise ValueError("expected positive signed volume and outward winding")
+    return MeshStats(edges, volume)
